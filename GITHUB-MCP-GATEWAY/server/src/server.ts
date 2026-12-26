@@ -1,7 +1,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { withAudit } from "./audit.js";
+import { withAudit, type AuditRecord } from "./audit.js";
+import { createFileAuditWriter } from "./audit-store.js";
 import { getFileContents, getRepository } from "./github-client.js";
 import { assertParticipantAuthorized } from "./participants.js";
 import { parseAllowedRepositories } from "./policy.js";
@@ -16,13 +17,34 @@ function loadConfig() {
     // This is a local operator-configured registry key, not authenticated caller identity.
     participantId: process.env.GATEWAY_PARTICIPANT_ID?.trim() || "unidentified",
     allowedRepositories: parseAllowedRepositories(process.env.GITHUB_ALLOWED_REPOSITORIES),
+    auditLogPath: process.env.GATEWAY_AUDIT_LOG_PATH?.trim() || undefined,
   };
 }
 
 const config = loadConfig();
+const fileAuditWriter = config.auditLogPath
+  ? createFileAuditWriter(config.auditLogPath)
+  : undefined;
+
+function writeAuditRecord(record: AuditRecord): void {
+  // If persistent file audit is configured, a failed write prevents the tool
+  // from returning a result that would otherwise be unaudited.
+  fileAuditWriter?.write(record);
+  // stderr remains separate from stdout, which carries the MCP stdio protocol.
+  process.stderr.write(`${JSON.stringify(record)}\n`);
+}
+
+process.once("exit", () => {
+  try {
+    fileAuditWriter?.close();
+  } catch {
+    // Each event is fsynced before its MCP response is returned.
+  }
+});
+
 const server = new McpServer({
   name: "github-mcp-gateway",
-  version: "0.3.0",
+  version: "0.4.0",
 });
 
 server.tool(
@@ -40,6 +62,7 @@ server.tool(
         assertParticipantAuthorized(config.participantId, fullName, "github_get_repository");
         return getRepository(config, owner, repo);
       },
+      writeAuditRecord,
     );
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
@@ -69,6 +92,7 @@ server.tool(
         assertParticipantAuthorized(config.participantId, fullName, "github_get_file_contents");
         return getFileContents(config, owner, repo, path, ref);
       },
+      writeAuditRecord,
     );
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
