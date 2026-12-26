@@ -27,7 +27,7 @@ export async function withAudit<T>(
   action: () => Promise<T>,
   write: (record: AuditRecord) => void = (record) => {
     // stderr is deliberate: stdout is reserved for the MCP stdio protocol.
-    process.stderr.write(`${JSON.stringify(record)}\\n`);
+    process.stderr.write(`${JSON.stringify(record)}\n`);
   },
 ): Promise<T> {
   const started = Date.now();
