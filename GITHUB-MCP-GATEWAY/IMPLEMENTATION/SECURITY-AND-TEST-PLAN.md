@@ -11,54 +11,37 @@
 - 10-second upstream timeout, redirect rejection, and 256 KiB file limit.
 - GitHub token supplied through process environment.
 - Structured newline-delimited request audit events on stderr.
-- Optional local JSONL audit file with owner-only permissions, startup chain
-  verification, SHA-256 hash chaining, and per-event fsync.
-- Audit records exclude response bodies, token values, and raw exception
-  messages.
-- Tests for allowlist, input validation, audit outcomes, participant
-  authorization, audit chain continuity, changed-record detection, and
-  truncated-log rejection.
-- CI workflow includes typecheck, test, and build commands.
+- Optional local JSONL audit file with owner-only permissions, SHA-256 hash chaining, streaming startup verification, an exclusive sidecar writer lock, and per-event fsync.
+- Audit file is bounded to 256 MiB and individual records to 1 MiB; the writer fails closed at either limit.
+- Tests cover policy, participant authorization, audit outcomes, chain continuity, tamper/truncation detection, writer exclusion, and the size bound.
+- CI workflow runs typecheck, tests, and build.
 
 ## Participant identity limitations
 
-The participant ID is selected through local operator configuration. It is not
-authenticated caller identity. This is suitable only for a local, single-
-operator stdio process boundary. All requests to one process share the same
-configured participant context. The server must not be exposed remotely or
-used for multi-tenant access.
+The participant ID is selected through local operator configuration. It is not authenticated caller identity. This is suitable only for a local, single-operator stdio process boundary. All requests to one process share the same configured participant context. The server must not be exposed remotely or used for multi-tenant access.
 
-Before remote operation, select and implement a reviewed authentication
-profile (for example, mTLS or OAuth 2.1/OIDC), bind the verified subject to
-the participant registry, and test expiry, revocation, key rotation, and
-replay resistance where applicable. Arbitrary caller headers and the
-environment label must never be treated as verified identity.
+Before remote operation, select and implement a reviewed authentication profile (for example, mTLS or OAuth 2.1/OIDC), bind the verified subject to the participant registry, and test expiry, revocation, key rotation, and replay resistance where applicable. Arbitrary caller headers and the environment label must never be treated as verified identity.
 
-The registry is source-controlled policy data, not an independent approval
-workflow. Entries must be added only after the participant's authorized
-decision and evidence have been verified. The default registry is
-intentionally empty.
+The registry is source-controlled policy data, not an independent approval workflow. Entries must be added only after the participant's authorized decision and evidence have been verified. The default registry is intentionally empty.
 
-## Audit limitations
+## Audit limitations and operating procedure
 
 Stderr output is diagnostic and is not durable storage.
 
 When `GATEWAY_AUDIT_LOG_PATH` is configured, the local audit writer:
 - Requires an absolute file path.
 - Opens a regular file and restricts it to mode 0600.
-- Verifies every existing JSONL record before accepting new writes.
-- Links records with SHA-256 hashes and fsyncs each completed event.
+- Verifies the existing JSONL chain incrementally using a fixed-size read buffer and one bounded record in memory.
+- Acquires an exclusive `.lock` sidecar before opening the log; a second writer fails closed.
+- Hash-links records and fsyncs each completed event.
 - Refuses malformed, modified, reordered, or truncated existing logs.
+- Refuses startup or further writes once the 256 MiB log limit or 1 MiB record limit is reached.
 
-The local hash chain is not a digital signature or external integrity anchor.
-An actor with sufficient access to rewrite the entire file can recompute the
-chain. The parent directory and host must be protected. Only one gateway
-process may write a given audit file. This local file is not sufficient for
-formal audit acceptance; use protected centralized retention, independently
-anchored integrity, access controls, monitoring, backup, and recovery.
+A process crash may leave a stale `.lock` sidecar. Before removing it, an operator must verify that no gateway process is still writing that log. Never automatically steal a stale lock. Close the writer normally to release the lock. At the size limit, stop the gateway and perform a separately reviewed archival procedure before configuring a new log. Do not delete or silently reset the existing evidence.
 
-If a configured audit file cannot be verified or written, startup or the
-request fails closed. The optional file is not configured by default.
+The local hash chain is not a digital signature or external integrity anchor. An actor with sufficient access to rewrite the entire file can recompute the chain. The parent directory and host must be protected. This local file is not sufficient for formal audit acceptance; use protected centralized retention, independently anchored integrity, access controls, monitoring, backup, and recovery.
+
+If a configured audit file cannot be verified or written, startup or the request fails closed. The optional file is not configured by default.
 
 ## Local verification
 
@@ -71,20 +54,17 @@ npm test
 npm run build
 ```
 
-GitHub Actions runs these commands, but successful completion must be
-verified against the exact candidate commit.
+GitHub Actions runs these commands, but successful completion must be verified against the exact candidate commit.
 
 ## Required acceptance gates
 
 - CI typecheck, tests, and build pass on the exact candidate commit.
 - Independent security review completed and findings resolved.
-- Authenticated caller identity implemented before remote/multi-tenant use.
-- Durable, externally protected audit retention implemented before formal
-  audit reliance.
+- Authenticated caller identity implemented before any remote or multi-tenant operation.
+- Durable, externally protected audit retention implemented before formal audit reliance.
 - Each participant supplies an authorized, scoped approval record.
 - Participant registry and repository allowlist are reconciled and reviewed.
 - Fine-grained GitHub token is provisioned with minimum read-only permissions.
 - Deployment and operational acceptance are separately approved.
 
-No production credentials, participant approvals, participant connections,
-or deployment are configured by this stage.
+No production credentials, participant approvals, participant connections, or deployment are configured by this stage.
