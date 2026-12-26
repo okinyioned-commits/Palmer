@@ -47,7 +47,7 @@ async function githubGet<T>(config: GatewayConfig, url: string): Promise<T> {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${config.token}`,
       "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": "github-mcp-gateway/0.1.0",
+      "User-Agent": "github-mcp-gateway/0.4.0",
     },
     signal: AbortSignal.timeout(10_000),
   });
