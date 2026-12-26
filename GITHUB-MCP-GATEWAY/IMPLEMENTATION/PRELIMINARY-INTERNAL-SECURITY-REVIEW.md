@@ -29,8 +29,8 @@ participant access, or merging.
 - Optional local audit storage uses owner-only permissions, an exclusive
   sidecar lock, streaming chain verification, a bounded log/record size, and
   per-event fsync.
-- CI run #11 passed dependency installation, typecheck, tests, and build on
-  candidate commit `3e9b4d826debeda1d4a7585e1d7eff73547c2101`.
+- CI run #18 passed dependency installation, typecheck, tests, and build on
+  exact candidate commit `3ffdfce2fcc0a6093212d1fbd33532fb4f70ca41`.
 
 ## Findings and required treatment
 
