@@ -131,7 +131,7 @@ test("stream verification preserves UTF-8 characters split across read chunks", 
     const verifier = createFileAuditWriter(filePath);
     verifier.write(sampleRecord("after-utf8-boundary"));
     verifier.close();
-    assert.equal(readFileSync(filePath, "utf8").split("\\n").length, 3);
+    assert.equal(readFileSync(filePath, "utf8").split("\n").length, 3);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
