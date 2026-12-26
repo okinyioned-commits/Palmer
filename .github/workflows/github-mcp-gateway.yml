@@ -1,0 +1,32 @@
+name: GitHub MCP Gateway CI
+
+on:
+  pull_request:
+    paths:
+      - "GITHUB-MCP-GATEWAY/**"
+      - ".github/workflows/github-mcp-gateway.yml"
+  push:
+    branches: [main]
+    paths:
+      - "GITHUB-MCP-GATEWAY/**"
+      - ".github/workflows/github-mcp-gateway.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: GITHUB-MCP-GATEWAY/server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: GITHUB-MCP-GATEWAY/server/package-lock.json
+      - run: npm install --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
