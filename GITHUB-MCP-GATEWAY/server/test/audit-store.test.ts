@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   closeSync,
   ftruncateSync,
+  existsSync,
   mkdtempSync,
   openSync,
   readFileSync,
