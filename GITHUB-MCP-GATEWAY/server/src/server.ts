@@ -3,6 +3,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { withAudit } from "./audit.js";
 import { getFileContents, getRepository } from "./github-client.js";
+import { assertParticipantAuthorized } from "./participants.js";
 import { parseAllowedRepositories } from "./policy.js";
 
 function loadConfig() {
@@ -12,6 +13,7 @@ function loadConfig() {
   }
   return {
     token,
+    // This is a local operator-configured registry key, not authenticated caller identity.
     participantId: process.env.GATEWAY_PARTICIPANT_ID?.trim() || "unidentified",
     allowedRepositories: parseAllowedRepositories(process.env.GITHUB_ALLOWED_REPOSITORIES),
   };
@@ -20,12 +22,12 @@ function loadConfig() {
 const config = loadConfig();
 const server = new McpServer({
   name: "github-mcp-gateway",
-  version: "0.2.0",
+  version: "0.3.0",
 });
 
 server.tool(
   "github_get_repository",
-  "Read metadata for one explicitly allowlisted GitHub repository. This tool cannot change repository settings or content.",
+  "Read metadata only when both the participant registry and exact repository allowlist authorize the request.",
   {
     owner: z.string().min(1).max(100),
     repo: z.string().min(1).max(100),
@@ -34,7 +36,10 @@ server.tool(
     const fullName = `${owner}/${repo}`;
     const result = await withAudit(
       { participantId: config.participantId, operation: "github_get_repository", repository: fullName },
-      () => getRepository(config, owner, repo),
+      async () => {
+        assertParticipantAuthorized(config.participantId, fullName, "github_get_repository");
+        return getRepository(config, owner, repo);
+      },
     );
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
@@ -44,7 +49,7 @@ server.tool(
 
 server.tool(
   "github_get_file_contents",
-  "Read one file from an explicitly allowlisted GitHub repository. Files are limited to 256 KiB. No write operations are exposed.",
+  "Read a bounded file only when both the participant registry and exact repository allowlist authorize the request.",
   {
     owner: z.string().min(1).max(100),
     repo: z.string().min(1).max(100),
@@ -60,7 +65,10 @@ server.tool(
         repository: fullName,
         resource: `${path}${ref ? `@${ref}` : ""}`,
       },
-      () => getFileContents(config, owner, repo, path, ref),
+      async () => {
+        assertParticipantAuthorized(config.participantId, fullName, "github_get_file_contents");
+        return getFileContents(config, owner, repo, path, ref);
+      },
     );
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
