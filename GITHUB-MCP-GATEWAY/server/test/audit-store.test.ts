@@ -115,8 +115,10 @@ test("stream verification preserves UTF-8 characters split across read chunks", 
   try {
     const base = sampleRecord("utf8-boundary");
     const prefix = JSON.stringify({
+      schemaVersion: 1,
       previousHash: "0".repeat(64),
       record: { ...base, resource: "" },
+      recordHash: "0".repeat(64),
     }).split('""')[0] ?? "";
     const paddingLength = 65_534 - Buffer.byteLength(prefix, "utf8");
     assert.ok(paddingLength > 0);
