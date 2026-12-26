@@ -108,3 +108,31 @@ test("startup refuses a log above the bounded size limit", () => {
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("stream verification preserves UTF-8 characters split across read chunks", () => {
+  const directory = mkdtempSync(join(tmpdir(), "github-mcp-audit-"));
+  const filePath = join(directory, "events.jsonl");
+  try {
+    const base = sampleRecord("utf8-boundary");
+    const prefix = JSON.stringify({
+      previousHash: "0".repeat(64),
+      record: { ...base, resource: "" },
+    }).split('""')[0] ?? "";
+    const paddingLength = 65_535 - Buffer.byteLength(prefix, "utf8");
+    assert.ok(paddingLength > 0);
+    const record: AuditRecord = {
+      ...base,
+      resource: `${"a".repeat(paddingLength)}🌍`,
+    };
+    const writer = createFileAuditWriter(filePath);
+    writer.write(record);
+    writer.close();
+
+    const verifier = createFileAuditWriter(filePath);
+    verifier.write(sampleRecord("after-utf8-boundary"));
+    verifier.close();
+    assert.equal(readFileSync(filePath, "utf8").split("\\n").length, 3);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
