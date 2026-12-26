@@ -1,51 +1,47 @@
 # GitHub MCP Gateway
 
-This directory contains the controlled shared-infrastructure workstream for the GitHub MCP Gateway hosted in the `okinyioned-commits/Palmer` repository.
+This is the controlled shared-infrastructure workstream hosted inside `okinyioned-commits/Palmer`.
 
-## Purpose
+## Purpose and authority boundaries
 
-Provide a governed integration layer through which explicitly authorized systems can request GitHub operations without transferring their identity, ownership, repository governance, or decision-making authority to the gateway.
+The gateway provides a controlled integration point without transferring repository ownership, identity, governance, or decision-making authority. Each participant retains its own constitution, maintainers, records, and acceptance decisions. The gateway is infrastructure, not a superior authority.
 
-## Hosting decision
+## Current operating boundary
 
-- Host repository: `okinyioned-commits/Palmer`
-- Workstream: `GITHUB-MCP-GATEWAY/`
-- Runtime deployment: disabled
-- Initial access mode: read-only, deny-by-default
-- Gateway write operations: not implemented
+- Runtime deployment: disabled.
+- Access mode: read-only and deny-by-default.
+- Available tools: `github_get_repository` and `github_get_file_contents`.
+- Write, branch, pull-request, workflow, and settings operations: not implemented.
+- Participant registry: empty; all participants are denied.
+- Exact repository allowlist: empty by default; all repositories are denied unless separately configured.
+- Production credentials: not configured.
 
-The existing repository-level `LICENSE` is preserved. This workstream does not rename Palmer or claim that the gateway owns the host repository's wider purpose.
+## Authorization layers
 
-## Core principles
+Every tool request must pass both:
+1. Participant registry authorization for an approved, unexpired participant, exact repository, and exact operation.
+2. The exact repository allowlist enforced by the GitHub API client.
 
-1. Each connected system retains its own governance, maintainers, records, and acceptance decisions.
-2. No cross-repository operation is permitted without explicit, scoped participant authorization.
-3. The gateway uses an exact repository allowlist; an empty allowlist denies all repositories.
-4. Read-only access is the first integration milestone.
-5. Write operations require separate authorization, policy checks, audit evidence, and tests.
-6. Secrets must never be committed to this repository or written to logs.
-7. The gateway is infrastructure, not a superior authority over connected systems.
+The registry is defined in `server/src/participants.ts` and intentionally starts empty. An approval entry must include a participant ID, approved status, explicit repository and operation scopes, an approval-record reference, and an expiry. Suspended, revoked, expired, incomplete, or unlisted participants are denied.
 
-## Implementation
+`GATEWAY_PARTICIPANT_ID` selects a locally configured registry entry. It is an operator-supplied label, not authenticated caller identity. Do not treat it as cryptographic proof of who initiated a request. Remote or multi-tenant deployment requires a separate authenticated client-identity design before participant attribution can be trusted.
 
-The TypeScript MCP server is in `server/`. It currently exposes only:
-- `github_get_repository`: read metadata for an allowlisted repository.
-- `github_get_file_contents`: read a bounded file from an allowlisted repository.
+## Audit and provenance
 
-The server uses stdio transport, a GitHub token supplied through the process environment, a strict repository allowlist, input validation, a request timeout, and a 256 KiB file limit. Each handled tool request emits a structured audit event to stderr. Audit events include request provenance metadata but exclude returned file contents, tokens, and raw error messages. The configured participant label is not authenticated identity.
+Each handled request emits a newline-delimited structured event to stderr. Events include schema version, timestamp, request ID, configured participant label, operation, repository/resource, outcome, duration, and error type. Response bodies, tokens, and raw exception messages are excluded. Stderr is not durable or tamper-evident storage; formal audit acceptance requires protected centralized storage, retention policy, integrity controls, and monitoring.
 
-It does not expose write, branch, pull-request, workflow, or settings operations.
+## Security controls
 
-## Delivery sequence
+- Exact repository allowlist; empty means deny all.
+- Participant/repository/operation scope checks; empty registry means deny all.
+- File path and Git reference validation.
+- Upstream request timeout and redirect rejection.
+- 256 KiB file limit.
+- Fine-grained GitHub token supplied only through process environment.
+- No secrets committed to the repository.
 
-1. Governance and authority boundaries.
-2. Threat model, authentication, authorization, and secrets handling.
-3. System registry and explicit participant approval.
-4. Read-only adapter and request audit/provenance.
-5. Automated tests and independent security review.
-6. Separately gated write adapter, only if explicitly approved.
-7. Deployment and operational acceptance only after evidence is approved.
+## Verification and acceptance
 
-## Status
+Automated tests cover policy, audit event outcomes, and participant authorization boundaries. Tests and typechecking have been added to GitHub Actions, but they have not yet been observed passing for this branch. Independent security review, authenticated participant identity, durable audit storage, recorded participant approvals, and deployment acceptance remain outstanding.
 
-**Stage 2 implementation added on the feature branch.** Request audit/provenance code and tests are committed to the branch. CI and local test execution are still unverified. No production credentials have been configured, no participant repository has been authorized, and no server has been deployed.
+See `IMPLEMENTATION/SECURITY-AND-TEST-PLAN.md` for verification commands and the outstanding gates. The existing Palmer repository license is preserved.
