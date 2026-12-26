@@ -32,18 +32,20 @@ The TypeScript MCP server is in `server/`. It currently exposes only:
 - `github_get_repository`: read metadata for an allowlisted repository.
 - `github_get_file_contents`: read a bounded file from an allowlisted repository.
 
-The server uses stdio transport, a GitHub token supplied through the process environment, a strict repository allowlist, input validation, a request timeout, and a 256 KiB file limit. It does not expose write, branch, pull-request, workflow, or settings operations.
+The server uses stdio transport, a GitHub token supplied through the process environment, a strict repository allowlist, input validation, a request timeout, and a 256 KiB file limit. Each handled tool request emits a structured audit event to stderr. Audit events include request provenance metadata but exclude returned file contents, tokens, and raw error messages. The configured participant label is not authenticated identity.
 
-## Initial delivery sequence
+It does not expose write, branch, pull-request, workflow, or settings operations.
+
+## Delivery sequence
 
 1. Governance and authority boundaries.
 2. Threat model, authentication, authorization, and secrets handling.
 3. System registry and explicit participant approval.
-4. Read-only adapter and provenance recording.
+4. Read-only adapter and request audit/provenance.
 5. Automated tests and independent security review.
-6. Separately gated write adapter.
+6. Separately gated write adapter, only if explicitly approved.
 7. Deployment and operational acceptance only after evidence is approved.
 
 ## Status
 
-**Stage 1 implementation scaffold committed on a feature branch.** Tests have not yet been executed in this environment. No production credentials have been configured, no participant repository has been authorized, and no server has been deployed.
+**Stage 2 implementation added on the feature branch.** Request audit/provenance code and tests are committed to the branch. CI and local test execution are still unverified. No production credentials have been configured, no participant repository has been authorized, and no server has been deployed.
