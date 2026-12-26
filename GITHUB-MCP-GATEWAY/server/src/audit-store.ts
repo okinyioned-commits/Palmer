@@ -1,18 +1,16 @@
 import { createHash } from "node:crypto";
 import {
-  closeSync,
-  constants,
-  fchmodSync,
-  fstatSync,
-  fsyncSync,
-  openSync,
-  readFileSync,
-  writeFileSync,
+  closeSync, constants, fchmodSync, fstatSync, fsyncSync, openSync,
+  readSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { isAbsolute } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import type { AuditRecord } from "./audit.js";
 
 const GENESIS_HASH = "0".repeat(64);
+const READ_CHUNK_BYTES = 64 * 1024;
+const MAX_RECORD_BYTES = 1024 * 1024;
+const MAX_LOG_BYTES = 256 * 1024 * 1024;
 
 interface ChainedAuditEvent {
   schemaVersion: 1;
@@ -32,105 +30,143 @@ function calculateHash(previousHash: string, record: AuditRecord): string {
     .digest("hex");
 }
 
-function verifyExistingLog(contents: string): string {
-  if (contents.length === 0) return GENESIS_HASH;
-  if (!contents.endsWith("\n")) {
+function verifyLine(line: string, lineNumber: number, expectedPreviousHash: string): string {
+  if (!line) throw new Error(`Audit log contains an empty record at line ${lineNumber}.`);
+  let parsed: ChainedAuditEvent;
+  try {
+    parsed = JSON.parse(line) as ChainedAuditEvent;
+  } catch {
+    throw new Error(`Audit log contains invalid JSON at line ${lineNumber}.`);
+  }
+  if (
+    parsed.schemaVersion !== 1 ||
+    typeof parsed.previousHash !== "string" ||
+    typeof parsed.recordHash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(parsed.recordHash) ||
+    !parsed.record ||
+    typeof parsed.record !== "object"
+  ) {
+    throw new Error(`Audit log record schema is invalid at line ${lineNumber}.`);
+  }
+  if (parsed.previousHash !== expectedPreviousHash) {
+    throw new Error(`Audit log hash-chain link is invalid at line ${lineNumber}.`);
+  }
+  const calculated = calculateHash(parsed.previousHash, parsed.record);
+  if (calculated !== parsed.recordHash) {
+    throw new Error(`Audit log integrity verification failed at line ${lineNumber}.`);
+  }
+  return parsed.recordHash;
+}
+
+/** Stream-verifies JSONL with a fixed read buffer and one bounded record in memory. */
+function verifyExistingLog(fd: number, size: number): string {
+  if (size > MAX_LOG_BYTES) {
+    throw new Error(`Audit log exceeds the ${MAX_LOG_BYTES}-byte safety limit; archive and review it before starting a new log.`);
+  }
+  let previousHash = GENESIS_HASH;
+  let lineNumber = 0;
+  let pending = "";
+  let pendingBytes = 0;
+  let sawFinalNewline = size === 0;
+  const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+  const decoder = new StringDecoder("utf8");
+  let offset = 0;
+
+  while (offset < size) {
+    const bytesRead = readSync(fd, buffer, 0, Math.min(buffer.length, size - offset), offset);
+    if (bytesRead === 0) throw new Error("Audit log changed or ended during verification.");
+    offset += bytesRead;
+    const chunk = decoder.write(buffer.subarray(0, bytesRead));
+    let start = 0;
+    for (let index = 0; index < chunk.length; index += 1) {
+      if (chunk.charCodeAt(index) !== 10) continue;
+      const segment = chunk.slice(start, index);
+      pending += segment;
+      pendingBytes += Buffer.byteLength(segment, "utf8");
+      if (pendingBytes > MAX_RECORD_BYTES) throw new Error(`Audit record exceeds ${MAX_RECORD_BYTES} bytes at line ${lineNumber + 1}.`);
+      lineNumber += 1;
+      previousHash = verifyLine(pending, lineNumber, previousHash);
+      pending = "";
+      pendingBytes = 0;
+      start = index + 1;
+      sawFinalNewline = offset === size && index === chunk.length - 1;
+    }
+    const tail = chunk.slice(start);
+    pending += tail;
+    pendingBytes += Buffer.byteLength(tail, "utf8");
+    if (pendingBytes > MAX_RECORD_BYTES) throw new Error(`Audit record exceeds ${MAX_RECORD_BYTES} bytes at line ${lineNumber + 1}.`);
+  }
+
+  const finalText = decoder.end();
+  pending += finalText;
+  pendingBytes += Buffer.byteLength(finalText, "utf8");
+  if (pendingBytes > 0 || (size > 0 && !sawFinalNewline)) {
     throw new Error("Audit log has an incomplete final line; refusing to append.");
   }
-
-  let expectedPreviousHash = GENESIS_HASH;
-  const lines = contents.slice(0, -1).split("\n");
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    if (!line) {
-      throw new Error(`Audit log contains an empty record at line ${index + 1}.`);
-    }
-
-    let parsed: ChainedAuditEvent;
-    try {
-      parsed = JSON.parse(line) as ChainedAuditEvent;
-    } catch {
-      throw new Error(`Audit log contains invalid JSON at line ${index + 1}.`);
-    }
-
-    if (
-      parsed.schemaVersion !== 1 ||
-      typeof parsed.previousHash !== "string" ||
-      typeof parsed.recordHash !== "string" ||
-      !/^[a-f0-9]{64}$/.test(parsed.recordHash) ||
-      !parsed.record ||
-      typeof parsed.record !== "object"
-    ) {
-      throw new Error(`Audit log record schema is invalid at line ${index + 1}.`);
-    }
-
-    if (parsed.previousHash !== expectedPreviousHash) {
-      throw new Error(`Audit log hash-chain link is invalid at line ${index + 1}.`);
-    }
-
-    const calculated = calculateHash(parsed.previousHash, parsed.record);
-    if (calculated !== parsed.recordHash) {
-      throw new Error(`Audit log integrity verification failed at line ${index + 1}.`);
-    }
-
-    expectedPreviousHash = parsed.recordHash;
-  }
-
-  return expectedPreviousHash;
+  return previousHash;
 }
 
 /**
- * Opens a single-process local JSONL audit file. Existing entries are verified
- * before appending. This detects edits/reordering/truncation unless an actor can
- * rewrite the entire file and recompute the chain; it is not a signed or
- * externally anchored audit ledger.
+ * Opens a local JSONL audit file with an exclusive sidecar lock. A crash may
+ * leave a stale .lock file; operators must verify no writer is alive before
+ * removing it. The hash chain is not signed or externally anchored.
  */
 export function createFileAuditWriter(filePath: string): FileAuditWriter {
-  if (!isAbsolute(filePath)) {
-    throw new Error("GATEWAY_AUDIT_LOG_PATH must be an absolute path.");
-  }
+  if (!isAbsolute(filePath)) throw new Error("GATEWAY_AUDIT_LOG_PATH must be an absolute path.");
 
+  const lockPath = `${filePath}.lock`;
   const noFollow = constants.O_NOFOLLOW ?? 0;
-  const flags = constants.O_CREAT | constants.O_RDWR | constants.O_APPEND | noFollow;
-  const fd = openSync(filePath, flags, 0o600);
+  let lockFd: number | undefined;
+  let fd: number | undefined;
+  let lockCreated = false;
   let closed = false;
-
   try {
-    if (!fstatSync(fd).isFile()) {
-      throw new Error("Configured audit log path must be a regular file.");
-    }
+    lockFd = openSync(lockPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow, 0o600);
+    lockCreated = true;
+    writeFileSync(lockFd, `pid=${process.pid}\n`, { encoding: "utf8" });
+    fsyncSync(lockFd);
 
-    // Restrict the file even when it already existed with broader permissions.
+    fd = openSync(filePath, constants.O_CREAT | constants.O_RDWR | constants.O_APPEND | noFollow, 0o600);
+    if (!fstatSync(fd).isFile()) throw new Error("Configured audit log path must be a regular file.");
     fchmodSync(fd, 0o600);
-    const contents = readFileSync(fd, { encoding: "utf8" });
-    let previousHash = verifyExistingLog(contents);
+    let previousHash = verifyExistingLog(fd, fstatSync(fd).size);
+
+    const release = (): void => {
+      if (closed) return;
+      if (fd !== undefined) closeSync(fd);
+      if (lockFd !== undefined) closeSync(lockFd);
+      if (lockCreated) unlinkSync(lockPath);
+      closed = true;
+    };
 
     return {
       write(record: AuditRecord): void {
-        if (closed) throw new Error("Audit writer is closed.");
-        const event: ChainedAuditEvent = {
+        if (closed || fd === undefined) throw new Error("Audit writer is closed.");
+        const serialized = JSON.stringify({
           schemaVersion: 1,
           previousHash,
           record,
           recordHash: calculateHash(previousHash, record),
-        };
-        writeFileSync(fd, `${JSON.stringify(event)}\n`, { encoding: "utf8" });
-        // Flush each completed event before acknowledging the MCP operation.
+        } satisfies ChainedAuditEvent) + "\n";
+        const eventBytes = Buffer.byteLength(serialized, "utf8");
+        const currentSize = fstatSync(fd).size;
+        if (eventBytes > MAX_RECORD_BYTES) throw new Error(`Audit event exceeds ${MAX_RECORD_BYTES} bytes.`);
+        if (currentSize + eventBytes > MAX_LOG_BYTES) {
+          throw new Error(`Audit log would exceed the ${MAX_LOG_BYTES}-byte safety limit; refusing unaudited continuation.`);
+        }
+        writeFileSync(fd, serialized, { encoding: "utf8" });
         fsyncSync(fd);
-        previousHash = event.recordHash;
+        previousHash = calculateHash(previousHash, record);
       },
       close(): void {
-        if (closed) return;
-        closeSync(fd);
-        closed = true;
+        release();
       },
     };
   } catch (error) {
-    try {
-      closeSync(fd);
-    } catch {
-      // Preserve the original initialization failure.
+    try { if (fd !== undefined) closeSync(fd); } catch { /* preserve original error */ }
+    try { if (lockFd !== undefined) closeSync(lockFd); } catch { /* preserve original error */ }
+    if (lockCreated) {
+      try { unlinkSync(lockPath); } catch { /* preserve original error */ }
     }
     throw error;
   }
