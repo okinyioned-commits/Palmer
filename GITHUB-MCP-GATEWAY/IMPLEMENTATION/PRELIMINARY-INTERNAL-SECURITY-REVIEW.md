@@ -126,9 +126,9 @@ enable write operations, deploy, or merge on the basis of this internal review.
 
 ## Next engineering work
 
-1. Add tests for UTF-8 boundary handling and audit lock recovery procedure.
+1. Obtain independent security review using
+   `IMPLEMENTATION/INDEPENDENT-SECURITY-REVIEW-PACK.md`.
 2. Define externally protected audit retention and integrity anchoring.
 3. Define the remote authentication threat model only if remote transport is
    later requested and separately approved.
-4. Obtain independent security review and record evidence against the exact
-   candidate commit.
+4. Re-run CI and bind all evidence to the exact reviewed candidate commit.
