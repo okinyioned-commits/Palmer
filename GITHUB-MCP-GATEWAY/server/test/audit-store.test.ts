@@ -118,7 +118,7 @@ test("stream verification preserves UTF-8 characters split across read chunks", 
       previousHash: "0".repeat(64),
       record: { ...base, resource: "" },
     }).split('""')[0] ?? "";
-    const paddingLength = 65_535 - Buffer.byteLength(prefix, "utf8");
+    const paddingLength = 65_534 - Buffer.byteLength(prefix, "utf8");
     assert.ok(paddingLength > 0);
     const record: AuditRecord = {
       ...base,
