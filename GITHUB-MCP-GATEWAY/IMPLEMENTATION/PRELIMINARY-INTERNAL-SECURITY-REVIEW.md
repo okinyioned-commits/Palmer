@@ -18,27 +18,26 @@ participant access, or merging.
 
 ## Positive controls observed
 
-- The server exposes only repository metadata and bounded file-content reads.
+- Only repository metadata and bounded file-content reads are exposed.
 - Participant authorization is checked before GitHub API access.
-- The participant registry is empty by default and denies unknown participants.
-- The exact repository allowlist is empty by default and independently enforced.
+- Participant registry and exact repository allowlist are empty by default.
 - Participant scopes include repository, operation, approval reference, status,
   and expiry.
-- The GitHub API client rejects redirects, uses a request timeout, validates
-  paths and refs, and limits decoded file content.
-- Secrets are supplied through process environment and excluded from audit
-  event fields.
-- The optional local audit file uses owner-only permissions, verifies the
-  existing hash chain before append, and fsyncs each event.
-- The CI run on candidate commit
-  `59aa40d8d0b8ff6d44fd76cd83c2fdec5bd5eb34` passed dependency installation,
-  typecheck, tests, and build.
+- GitHub API requests use a timeout, reject redirects, validate paths/refs,
+  and limit decoded file content.
+- Secrets are supplied through process environment and excluded from audit events.
+- Optional local audit storage uses owner-only permissions, an exclusive
+  sidecar lock, streaming chain verification, a bounded log/record size, and
+  per-event fsync.
+- CI run #11 passed dependency installation, typecheck, tests, and build on
+  candidate commit `3e9b4d826debeda1d4a7585e1d7eff73547c2101`.
 
 ## Findings and required treatment
 
 ### IR-01 — Caller identity is not authenticated
 
-**Severity:** High before any remote or multi-tenant exposure  
+**Severity:** High before any remote or multi-tenant exposure
+
 **Current behavior:** `GATEWAY_PARTICIPANT_ID` selects one local policy entry.
 It does not authenticate an individual caller. All requests handled by one
 stdio process share that configured identity.
@@ -48,54 +47,62 @@ operation, approve and implement an authentication profile, bind a verified
 subject to a participant record, and test expiry, revocation, key rotation,
 and replay resistance where applicable.
 
-**Current disposition:** Documented limitation; remote operation prohibited.
+**Disposition:** Open; documented limitation. Remote operation prohibited.
 
-### IR-02 — Local audit file has no inter-process writer lock
+### IR-02 — Local audit writer requires operational stale-lock handling
 
-**Severity:** Medium if multiple gateway processes are configured to use the
-same audit path  
-**Current behavior:** Each process independently reads the last chain hash and
-then appends. Two processes sharing one file could both calculate a next event
-from the same previous hash and produce an invalid chain.
+**Severity:** Medium if a process crashes while holding the audit lock
 
-**Required treatment:** Enforce a single-writer lock with safe lifecycle and
-stale-lock handling, or replace the local file sink with a centralized
-serialized audit service. Until then, operate only one process per audit file
-as documented and do not share the path across instances.
+**Original risk:** Concurrent processes could calculate their next event from
+the same previous hash and corrupt the chain.
 
-**Current disposition:** Operational restriction documented; additional
-enforcement required before multi-process use.
+**Implemented mitigation:** An exclusive `.lock` sidecar prevents a second
+process from opening the same audit log. Normal close releases the lock.
+The test suite verifies writer exclusion and lock release.
 
-### IR-03 — Audit file startup reads the entire log into memory
+**Residual limitation:** A process crash can leave a stale lock. The system
+does not automatically steal it because doing so could allow two live writers.
+An operator must verify that no writer is active before removing a stale lock.
 
-**Severity:** Medium for long-lived or externally writable audit paths  
-**Current behavior:** Startup reads the complete JSONL file before verifying
-it. A very large file can cause excessive memory use or startup failure.
+**Disposition:** Concurrent-writer risk mitigated for cooperating local
+processes; stale-lock recovery remains a documented manual operation. Do not
+share the audit path across hosts or untrusted writers.
 
-**Required treatment:** Implement streaming verification and a documented
-rotation/retention strategy, or enforce a conservative maximum size and rotate
-before reaching it. Protect the parent directory and file from untrusted
-writers.
+### IR-03 — Audit file startup resource exhaustion
 
-**Current disposition:** Open implementation improvement; local single-operator
-use only.
+**Original risk:** Startup loaded the entire JSONL file into memory.
+
+**Implemented mitigation:** Startup now verifies the chain incrementally with
+a fixed-size read buffer and one bounded record in memory. A 256 MiB maximum
+log size and 1 MiB maximum record size are enforced. The test suite covers the
+log-size refusal and existing-chain verification.
+
+**Residual limitation:** Automatic rotation is intentionally not implemented.
+At the size limit, the gateway fails closed. An operator must stop the service
+and perform a separately reviewed archival procedure before configuring a new
+audit file. The original log must be retained as evidence.
+
+**Disposition:** Unbounded startup-memory risk mitigated; automatic rotation
+and long-term retention remain operational work.
 
 ### IR-04 — Local hash chain is not an independent integrity anchor
 
-**Severity:** High if treated as formal or evidentiary audit storage  
+**Severity:** High if treated as formal or evidentiary audit storage
+
 **Current behavior:** An actor able to rewrite the complete file can recompute
 the chain. The chain is not signed and is not anchored outside the host.
 
-**Required treatment:** Send events to protected centralized append-only
-retention with independently controlled integrity anchoring, access control,
-monitoring, backup, and recovery. Do not treat the local chain as proof against
-a privileged host attacker.
+**Required treatment:** Use protected centralized append-only retention with
+independently controlled integrity anchoring, access control, monitoring,
+backup, and recovery. Do not treat the local chain as proof against a
+privileged host attacker.
 
-**Current disposition:** Limitation documented; formal audit reliance prohibited.
+**Disposition:** Open; formal audit reliance prohibited.
 
 ### IR-05 — Independent review and operational acceptance remain outstanding
 
-**Severity:** Release blocker  
+**Severity:** Release blocker
+
 **Current behavior:** No independent security reviewer or participant approval
 has been recorded. Passing CI verifies only the automated checks in the
 workflow.
@@ -104,7 +111,7 @@ workflow.
 resolutions, verify the exact reviewed commit, and obtain separate deployment
 and participant approvals before enabling access.
 
-**Current disposition:** Open; PR remains draft.
+**Disposition:** Open; PR remains draft.
 
 ## Overall assessment
 
@@ -113,15 +120,15 @@ foundation with deny-by-default configuration. Not approved for production,
 remote exposure, multi-tenant use, formal audit reliance, or participant
 repository connections.**
 
-The current participant registry and repository allowlist must remain empty.
-Do not configure production credentials, connect RAID111/MK or EAST-BLUE/Luffy,
+The participant registry and repository allowlist must remain empty. Do not
+configure production credentials, connect RAID111/MK or EAST-BLUE/Luffy,
 enable write operations, deploy, or merge on the basis of this internal review.
 
 ## Next engineering work
 
-1. Implement streaming audit-chain verification and a tested rotation policy.
-2. Enforce a single-writer audit file lock or replace the local sink.
-3. Define the remote authentication threat model only if a remote transport is
+1. Add tests for UTF-8 boundary handling and audit lock recovery procedure.
+2. Define externally protected audit retention and integrity anchoring.
+3. Define the remote authentication threat model only if remote transport is
    later requested and separately approved.
 4. Obtain independent security review and record evidence against the exact
    candidate commit.
