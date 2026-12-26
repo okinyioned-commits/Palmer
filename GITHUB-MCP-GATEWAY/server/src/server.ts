@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
+import { withAudit } from "./audit.js";
 import { getFileContents, getRepository } from "./github-client.js";
 import { parseAllowedRepositories } from "./policy.js";
 
@@ -11,6 +12,7 @@ function loadConfig() {
   }
   return {
     token,
+    participantId: process.env.GATEWAY_PARTICIPANT_ID?.trim() || "unidentified",
     allowedRepositories: parseAllowedRepositories(process.env.GITHUB_ALLOWED_REPOSITORIES),
   };
 }
@@ -18,7 +20,7 @@ function loadConfig() {
 const config = loadConfig();
 const server = new McpServer({
   name: "github-mcp-gateway",
-  version: "0.1.0",
+  version: "0.2.0",
 });
 
 server.tool(
@@ -29,7 +31,11 @@ server.tool(
     repo: z.string().min(1).max(100),
   },
   async ({ owner, repo }) => {
-    const result = await getRepository(config, owner, repo);
+    const fullName = `${owner}/${repo}`;
+    const result = await withAudit(
+      { participantId: config.participantId, operation: "github_get_repository", repository: fullName },
+      () => getRepository(config, owner, repo),
+    );
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
     };
@@ -46,7 +52,16 @@ server.tool(
     ref: z.string().max(255).optional(),
   },
   async ({ owner, repo, path, ref }) => {
-    const result = await getFileContents(config, owner, repo, path, ref);
+    const fullName = `${owner}/${repo}`;
+    const result = await withAudit(
+      {
+        participantId: config.participantId,
+        operation: "github_get_file_contents",
+        repository: fullName,
+        resource: `${path}${ref ? `@${ref}` : ""}`,
+      },
+      () => getFileContents(config, owner, repo, path, ref),
+    );
     return {
       content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
     };
